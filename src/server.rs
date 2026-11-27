@@ -79,7 +79,9 @@ const STACK_SIZE: usize = 512 << 20;
 /// - `documents`: the open documents, each with its `path`, its
 ///   `projectFile`, its `contexts` (`source`: `program`, `default` or
 ///   `settings`; `program`, `target`; the first one is the primary
-///   context) and the `problem` if it has no context.
+///   context), `contextFrom` (the module of the navigation request from
+///   which the document inherited its contexts, else `null`) and the
+///   `problem` if it has no context.
 pub const STATUS_REQUEST: &str = "o7/status";
 
 #[derive(Clone, Debug)]
@@ -571,6 +573,24 @@ impl<'a> Server<'a> {
 		self.ws.unit(ctx.target, &path).cloned().ok_or_else(cannot)
 	}
 
+	/// The files of the locations `list` (the result of a navigation request
+	/// in the module `from`) get the contexts of `from` when they are opened.
+	fn remember_navigation<'l>(
+		&mut self,
+		from: &std::path::Path,
+		list: impl Iterator<Item = &'l lsp_types::Location>,
+	) {
+		let mut files: Vec<PathBuf> = Vec::new();
+		for loc in list {
+			if let Some(p) = uri_to_path(&loc.uri)
+				&& !files.contains(&p)
+			{
+				files.push(p);
+			}
+		}
+		self.ws.remember_navigation(from, &files);
+	}
+
 	/// The result of the request `o7/status`.
 	fn status(&self) -> Value {
 		let text = |p: &std::path::Path| p.display().to_string();
@@ -598,6 +618,7 @@ impl<'a> Server<'a> {
 			documents.push(json!({
 				"path": text(path),
 				"projectFile": file.as_deref().map(text),
+				"contextFrom": self.ws.inherited_from(path).map(text),
 				"contexts": contexts,
 				"problem": problem,
 			}));
@@ -657,9 +678,9 @@ impl<'a> Server<'a> {
 					position,
 				} = p.text_document_position_params;
 				let unit = self.unit(&text_document.uri)?;
-				let r = definition::definition(&self.ws, &unit, position, enc)
-					.map(GotoDefinitionResponse::Scalar);
-				result(r)
+				let r = definition::definition(&self.ws, &unit, position, enc);
+				self.remember_navigation(&unit.path, r.iter());
+				result(r.map(GotoDefinitionResponse::Scalar))
 			}
 			HoverRequest::METHOD => {
 				let p: HoverParams = params(req.params).map_err(invalid_params)?;
@@ -691,6 +712,7 @@ impl<'a> Server<'a> {
 					p.context.include_declaration,
 					enc,
 				);
+				self.remember_navigation(&unit.path, list.iter());
 				result(Some(list))
 			}
 			WorkspaceSymbolRequest::METHOD => {

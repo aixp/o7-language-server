@@ -5,7 +5,14 @@
 //! A module is analysed in a [`Context`]: a target and a search list.
 //! [`Workspace::contexts_of`] gives the contexts of a module:
 //!
-//! - With a project file `o7.toml` (the nearest one upward from the module,
+//! - A document that the client opened after a navigation request (Go to
+//!   Definition, Find References) whose result named its file: the contexts
+//!   of the module of the request that contain the file (the *inherited*
+//!   contexts, [`Workspace::remember_navigation`]). A library module outside
+//!   the directory of the project file thus gets the program of the module
+//!   from which the user came. The document keeps these contexts until it is
+//!   closed; a navigation to an open document does not change its contexts.
+//! - Else, with a project file `o7.toml` (the nearest one upward from the module,
 //!   as the compiler finds it): one context for each program of the module
 //!   (`o7_front::project_file`, "the programs of a module"). A module that
 //!   programs for different targets import has more than one context. The
@@ -128,6 +135,18 @@ struct ProjectEntry {
 	closures: Option<(u64, Rc<Vec<HashSet<PathBuf>>>)>,
 }
 
+/// The contexts that a file gets from a navigation request.
+#[derive(Clone, Debug)]
+pub struct Inherited {
+	/// The module of the request.
+	pub from: PathBuf,
+	pub contexts: Vec<Context>,
+}
+
+/// Maximum number of files that wait for their `didOpen` with inherited
+/// contexts.
+const MAX_PENDING: usize = 10_000;
+
 /// One module that the loader gave to an analysis (or refused).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dep {
@@ -216,6 +235,11 @@ pub struct Workspace {
 	files: HashMap<&'static str, HashMap<PathBuf, FileData>>,
 	/// The project files, for each path.
 	projects: RefCell<HashMap<PathBuf, ProjectEntry>>,
+	/// The inherited contexts of the open documents.
+	inherited: HashMap<PathBuf, Inherited>,
+	/// The files in the results of navigation requests that are not open:
+	/// they get these contexts when they are opened.
+	pending: HashMap<PathBuf, Inherited>,
 	/// Number of calls of `analyze_module` (for tests and `o7/status`).
 	pub analyses: usize,
 	/// The files of the workspace index.
@@ -269,12 +293,16 @@ impl Workspace {
 	}
 
 	pub fn open(&mut self, doc: Document) {
+		if let Some(i) = self.pending.remove(&doc.path) {
+			self.inherited.insert(doc.path.clone(), i);
+		}
 		self.docs.insert(doc.path.clone(), doc);
 		self.touch();
 	}
 
 	pub fn close(&mut self, path: &Path) {
 		self.docs.remove(path);
+		self.inherited.remove(path);
 		self.disk.borrow_mut().remove(path);
 		self.touch();
 	}
@@ -566,6 +594,55 @@ impl Workspace {
 
 	// ----- project files and contexts -----
 
+	/// A navigation request in the module `from` gave locations in the files
+	/// `files`. Each of these files that is not open gets the contexts of
+	/// `from` that contain it (the primary context first) when the client
+	/// opens it. A later navigation replaces the contexts of a file.
+	pub fn remember_navigation(&mut self, from: &Path, files: &[PathBuf]) {
+		let targets: Vec<&PathBuf> = files
+			.iter()
+			.filter(|f| f.as_path() != from && !self.docs.contains_key(*f))
+			.collect();
+		if targets.is_empty() {
+			return;
+		}
+		let Ok(contexts) = self.contexts_of(from) else {
+			return;
+		};
+		let orders: Vec<(Context, Vec<PathBuf>)> = contexts
+			.into_iter()
+			.map(|ctx| {
+				let order = self.check_root(&ctx, from).order;
+				(ctx, order)
+			})
+			.collect();
+		if self.pending.len() > MAX_PENDING {
+			self.pending.clear();
+		}
+		for f in targets {
+			let list: Vec<Context> = orders
+				.iter()
+				.filter(|(_, order)| order.contains(f))
+				.map(|(ctx, _)| ctx.clone())
+				.collect();
+			if list.is_empty() {
+				self.pending.remove(f);
+			} else {
+				let i = Inherited {
+					from: from.to_path_buf(),
+					contexts: list,
+				};
+				self.pending.insert(f.clone(), i);
+			}
+		}
+	}
+
+	/// The module from which the open document `path` inherited its
+	/// contexts.
+	pub fn inherited_from(&self, path: &Path) -> Option<&Path> {
+		self.inherited.get(path).map(|i| i.from.as_path())
+	}
+
 	/// The project file of the module in the file `path`: the nearest file
 	/// `o7.toml` upward from its directory.
 	pub fn project_file_of(&self, path: &Path) -> Option<PathBuf> {
@@ -620,6 +697,9 @@ impl Workspace {
 	/// the message for a module that cannot be analysed: there is no
 	/// target for it.
 	pub fn contexts_of(&self, path: &Path) -> Result<Vec<Context>, String> {
+		if let Some(i) = self.inherited.get(path) {
+			return Ok(i.contexts.clone());
+		}
 		let Some(file) = self.project_file_of(path) else {
 			let Some(target) = self.config.target else {
 				return Err(no_target_message());

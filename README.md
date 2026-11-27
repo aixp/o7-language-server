@@ -89,6 +89,16 @@ it:
 
 - The project file of a module is the file `o7.toml` in the nearest
   directory upward from the module. The workspace folder is not important.
+- Exception (only in the server; the compiler has no navigation): a document
+  that the client opens after Go to Definition or Find References, whose
+  file is in the result of that request, gets the contexts of the module of
+  the request that contain the file. Thus a library module outside the
+  directory of the project file (for example `lib/MicroSTM32F4PortsDMA.Mod`
+  of `examples/UartDMA/o7.toml`) gets the program of the module from which
+  the user came. A navigation from such a document continues the context.
+  The document keeps these contexts until it is closed. A navigation to a
+  document that is open does not change its contexts. A document that is
+  opened in another way gets its contexts from the project file.
 - The programs of a module are the programs that have it as root module. If
   there are none: the programs that import it. For each of these programs
   the server analyses the module with the target and the search list of the
@@ -244,7 +254,9 @@ tests and for a client that shows the target of a document: the counters
 number of errors, programs with name, root and target); `documents`
 (for each open document its project file and its contexts: `source` is
 `program`, `default` or `settings`, with `program` and `target`;
-or the `problem` if the document has no target). New keys can be added in a
+`contextFrom`: the module of the navigation request from which the document
+has its contexts, else `null`; or the `problem` if the document has no
+target). New keys can be added in a
 minor version. Version 0.3.0 removed the key `board` (the project file has
 no boards now).
 

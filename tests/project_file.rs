@@ -7,10 +7,10 @@ mod common;
 use std::path::Path;
 
 use common::*;
-use lsp_types::request::{Completion, References, Rename};
+use lsp_types::request::{Completion, GotoDefinition, References, Rename};
 use lsp_types::{
-	CompletionParams, CompletionResponse, Position, ReferenceContext, ReferenceParams,
-	RenameParams, Url,
+	CompletionParams, CompletionResponse, GotoDefinitionParams, GotoDefinitionResponse, Position,
+	ReferenceContext, ReferenceParams, RenameParams, Url,
 };
 use serde_json::json;
 
@@ -408,6 +408,7 @@ fn settings_without_a_project_file() {
 		json!({
 			"path": dir.join("rv/Main.Mod").display().to_string(),
 			"projectFile": null,
+			"contextFrom": null,
 			"contexts": [{
 				"source": "settings", "program": null, "target": "thumbv7em-m4f",
 			}],
@@ -420,5 +421,135 @@ fn settings_without_a_project_file() {
 	c.wait_diags(&u, |d| {
 		errors(d) == ["5:2: SYSTEM.WFE is not available on this target"]
 	});
+	c.shutdown();
+}
+
+const NAV_PROJECT: &str = "\
+[[program]]
+name = \"p\"
+root = \"Main.Mod\"
+target = \"rv32imac\"
+flash = [0x8000_0000, 0x8_0000]
+ram = [0x8008_0000, 0x2_0000]
+search = [\"../lib\"]
+";
+const NAV_MAIN: &str =
+	"MODULE Main;\n  IMPORT Lib;\n  VAR a: INTEGER;\nBEGIN\n  a := Lib.Twice(1)\nEND Main.\n";
+const NAV_LIB: &str = "MODULE Lib;\n  IMPORT Lib2;\n  PROCEDURE Twice*(n: INTEGER): INTEGER;\n  BEGIN RETURN Lib2.Two * n\n  END Twice;\nEND Lib.\n";
+const NAV_LIB2: &str = "MODULE Lib2;\n  CONST Two* = 2;\nEND Lib2.\n";
+
+/// The file of the result of Go to Definition.
+fn definition_file(c: &mut Client, u: &Url, p: Position) -> std::path::PathBuf {
+	let r = c.request::<GotoDefinition>(GotoDefinitionParams {
+		text_document_position_params: pos_params(u, p),
+		work_done_progress_params: Default::default(),
+		partial_result_params: Default::default(),
+	});
+	match r {
+		Some(GotoDefinitionResponse::Scalar(l)) => l.uri.to_file_path().unwrap(),
+		r => panic!("no definition: {r:?}"),
+	}
+}
+
+/// The entry of `o7/status` for the document `path`.
+fn status_of(c: &mut Client, path: &Path) -> serde_json::Value {
+	let s = c.status();
+	let text = path.display().to_string();
+	s["documents"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.find(|d| d["path"] == text.as_str())
+		.cloned()
+		.unwrap_or_else(|| panic!("{text} is not in {s}"))
+}
+
+fn no_target(d: &[lsp_types::Diagnostic]) -> bool {
+	texts(d)
+		.iter()
+		.any(|t| t.contains("no target: set the setting `target`"))
+}
+
+#[test]
+fn module_opened_by_a_navigation_gets_the_context_of_its_origin() {
+	// The library is outside the directory of the project file; the client
+	// has no setting `target`.
+	let dir = temp_dir("project-navigation");
+	write_files(
+		&dir,
+		&[
+			("proj/o7.toml", NAV_PROJECT),
+			("proj/Main.Mod", NAV_MAIN),
+			("lib/Lib.Mod", NAV_LIB),
+			("lib/Lib2.Mod", NAV_LIB2),
+		],
+	);
+	let (main, lib, lib2) = (
+		dir.join("proj/Main.Mod"),
+		dir.join("lib/Lib.Mod"),
+		dir.join("lib/Lib2.Mod"),
+	);
+	let mut c = Client::start(Setup {
+		folders: vec![dir.join("proj")],
+		options: json!({ "target": null }),
+		..Setup::default()
+	});
+	let program = json!([{ "source": "program", "program": "p", "target": "rv32imac" }]);
+
+	// Opened without a navigation: no project file upward, no setting.
+	let ul = c.open(&lib);
+	assert!(no_target(&c.sync(&ul)), "{:?}", c.last_diags(&ul));
+	c.close(&ul);
+
+	// Go to Definition from the program: the library module gets its
+	// context.
+	let um = c.open(&main);
+	assert_eq!(texts(&c.sync(&um)), [] as [&str; 0]);
+	assert_eq!(
+		definition_file(&mut c, &um, find(NAV_MAIN, "Twice", 0, 1)),
+		lib
+	);
+	let ul = c.open(&lib);
+	assert_eq!(texts(&c.sync(&ul)), [] as [&str; 0]);
+	let s = status_of(&mut c, &lib);
+	assert_eq!(s["contexts"], program);
+	assert_eq!(s["contextFrom"], main.display().to_string());
+	assert_eq!(s["problem"], json!(null));
+
+	// A navigation from the inherited context continues it.
+	assert_eq!(
+		definition_file(&mut c, &ul, find(NAV_LIB, "Two", 0, 1)),
+		lib2
+	);
+	let ul2 = c.open(&lib2);
+	assert_eq!(texts(&c.sync(&ul2)), [] as [&str; 0]);
+	let s = status_of(&mut c, &lib2);
+	assert_eq!(s["contexts"], program);
+	assert_eq!(s["contextFrom"], lib.display().to_string());
+
+	// Closed and opened again without a navigation: the normal rules.
+	c.close(&ul2);
+	// (`sync` could take the old publication of version 1.)
+	let ul2 = c.open(&lib2);
+	c.wait_diags(&ul2, no_target);
+	assert_eq!(status_of(&mut c, &lib2)["contextFrom"], json!(null));
+	c.close(&ul2);
+
+	// Find References: the files of the result get the context too.
+	c.close(&ul);
+	let refs = c
+		.request::<References>(ReferenceParams {
+			text_document_position: pos_params(&um, find(NAV_MAIN, "Twice", 0, 1)),
+			work_done_progress_params: Default::default(),
+			partial_result_params: Default::default(),
+			context: ReferenceContext {
+				include_declaration: true,
+			},
+		})
+		.unwrap_or_default();
+	assert!(refs.iter().any(|l| l.uri == uri(&lib)), "{refs:?}");
+	let ul = c.open(&lib);
+	assert_eq!(texts(&c.sync(&ul)), [] as [&str; 0]);
+	assert_eq!(status_of(&mut c, &lib)["contexts"], program);
 	c.shutdown();
 }
