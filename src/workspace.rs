@@ -140,6 +140,10 @@ struct ProjectEntry {
 pub struct Inherited {
 	/// The module of the request.
 	pub from: PathBuf,
+	/// The first module of the chain of navigations: the module whose
+	/// contexts are not inherited. `o7c build` of this module builds the
+	/// programs of the contexts.
+	pub root: PathBuf,
 	pub contexts: Vec<Context>,
 }
 
@@ -616,6 +620,10 @@ impl Workspace {
 				(ctx, order)
 			})
 			.collect();
+		let root = self
+			.inherited
+			.get(from)
+			.map_or_else(|| from.to_path_buf(), |i| i.root.clone());
 		if self.pending.len() > MAX_PENDING {
 			self.pending.clear();
 		}
@@ -630,6 +638,7 @@ impl Workspace {
 			} else {
 				let i = Inherited {
 					from: from.to_path_buf(),
+					root: root.clone(),
 					contexts: list,
 				};
 				self.pending.insert(f.clone(), i);
@@ -641,6 +650,12 @@ impl Workspace {
 	/// contexts.
 	pub fn inherited_from(&self, path: &Path) -> Option<&Path> {
 		self.inherited.get(path).map(|i| i.from.as_path())
+	}
+
+	/// The first module of the chain of navigations from which the open
+	/// document `path` inherited its contexts.
+	pub fn inherited_root(&self, path: &Path) -> Option<&Path> {
+		self.inherited.get(path).map(|i| i.root.as_path())
 	}
 
 	/// The project file of the module in the file `path`: the nearest file

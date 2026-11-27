@@ -255,7 +255,9 @@ number of errors, programs with name, root and target); `documents`
 (for each open document its project file and its contexts: `source` is
 `program`, `default` or `settings`, with `program` and `target`;
 `contextFrom`: the module of the navigation request from which the document
-has its contexts, else `null`; or the `problem` if the document has no
+has its contexts, else `null`; `contextRoot`: the first module of the chain
+of navigations, whose contexts are not inherited (a client builds this
+module to build the programs of the document), else `null`; or the `problem` if the document has no
 target). New keys can be added in a
 minor version. Version 0.3.0 removed the key `board` (the project file has
 no boards now).

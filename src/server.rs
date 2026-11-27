@@ -80,7 +80,9 @@ const STACK_SIZE: usize = 512 << 20;
 ///   `projectFile`, its `contexts` (`source`: `program`, `default` or
 ///   `settings`; `program`, `target`; the first one is the primary
 ///   context), `contextFrom` (the module of the navigation request from
-///   which the document inherited its contexts, else `null`) and the
+///   which the document inherited its contexts, else `null`),
+///   `contextRoot` (the first module of the chain of navigations: the
+///   module whose contexts are not inherited, else `null`) and the
 ///   `problem` if it has no context.
 pub const STATUS_REQUEST: &str = "o7/status";
 
@@ -619,6 +621,7 @@ impl<'a> Server<'a> {
 				"path": text(path),
 				"projectFile": file.as_deref().map(text),
 				"contextFrom": self.ws.inherited_from(path).map(text),
+				"contextRoot": self.ws.inherited_root(path).map(text),
 				"contexts": contexts,
 				"problem": problem,
 			}));

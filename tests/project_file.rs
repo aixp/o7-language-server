@@ -409,6 +409,7 @@ fn settings_without_a_project_file() {
 			"path": dir.join("rv/Main.Mod").display().to_string(),
 			"projectFile": null,
 			"contextFrom": null,
+			"contextRoot": null,
 			"contexts": [{
 				"source": "settings", "program": null, "target": "thumbv7em-m4f",
 			}],
@@ -514,6 +515,7 @@ fn module_opened_by_a_navigation_gets_the_context_of_its_origin() {
 	let s = status_of(&mut c, &lib);
 	assert_eq!(s["contexts"], program);
 	assert_eq!(s["contextFrom"], main.display().to_string());
+	assert_eq!(s["contextRoot"], main.display().to_string());
 	assert_eq!(s["problem"], json!(null));
 
 	// A navigation from the inherited context continues it.
@@ -526,6 +528,7 @@ fn module_opened_by_a_navigation_gets_the_context_of_its_origin() {
 	let s = status_of(&mut c, &lib2);
 	assert_eq!(s["contexts"], program);
 	assert_eq!(s["contextFrom"], lib.display().to_string());
+	assert_eq!(s["contextRoot"], main.display().to_string());
 
 	// Closed and opened again without a navigation: the normal rules.
 	c.close(&ul2);
